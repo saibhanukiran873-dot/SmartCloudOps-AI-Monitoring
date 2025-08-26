@@ -1,19 +1,19 @@
 """
 Model Registry - Centralized ML model versioning and lifecycle management
+Minimal working version for Phase 2 MLOps integration
 """
 
-import os
-import json
-import time
 import hashlib
+import json
 import pickle
-import shutil
-from datetime import datetime
-from typing import Dict, List, Any, Optional, Union
-from dataclasses import dataclass, asdict
-from pathlib import Path
 import sqlite3
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
 from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 
 class ModelStatus(Enum):
     """Model lifecycle status"""
@@ -22,6 +22,7 @@ class ModelStatus(Enum):
     PRODUCTION = "production"
     ARCHIVED = "archived"
     DEPRECATED = "deprecated"
+
 
 @dataclass
 class ModelMetadata:
@@ -45,33 +46,23 @@ class ModelMetadata:
     size_bytes: int
     checksum: str
 
-@dataclass 
-class ModelVersion:
-    """Model version information"""
-    model_id: str
-    version: str
-    major: int
-    minor: int
-    patch: int
-    is_latest: bool
-    parent_version: Optional[str]
-    changelog: str
 
 class ModelRegistry:
-    """Centralized model registry for ML lifecycle management"""
+    """Centralized model registry for versioning and lifecycle management"""
     
     def __init__(self, registry_path: str = "ml_models/registry"):
+        """Initialize model registry."""
         self.registry_path = Path(registry_path)
-        self.models_path = self.registry_path / "models"
-        self.metadata_path = self.registry_path / "metadata"
-        self.db_path = self.registry_path / "registry.db"
-        
-        # Create directories
         self.registry_path.mkdir(parents=True, exist_ok=True)
+        
+        self.models_path = self.registry_path / "models"
         self.models_path.mkdir(exist_ok=True)
+        
+        self.metadata_path = self.registry_path / "metadata"
         self.metadata_path.mkdir(exist_ok=True)
         
-        # Initialize database
+        self.db_path = self.registry_path / "registry.db"
+        
         self._init_database()
     
     def _init_database(self):
@@ -79,86 +70,62 @@ class ModelRegistry:
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
-        # Models table
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS models (
                 model_id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
-                current_version TEXT,
+                version TEXT NOT NULL,
                 description TEXT,
                 model_type TEXT,
                 algorithm TEXT,
                 framework TEXT,
-                created_at TIMESTAMP,
-                created_by TEXT,
-                status TEXT,
-                tags TEXT,
-                UNIQUE(name)
-            )
-        ''')
-        
-        # Model versions table
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS model_versions (
-                model_id TEXT,
-                version TEXT,
-                major INTEGER,
-                minor INTEGER,
-                patch INTEGER,
-                is_latest BOOLEAN,
-                parent_version TEXT,
-                changelog TEXT,
                 input_features TEXT,
                 output_schema TEXT,
                 training_data_hash TEXT,
                 hyperparameters TEXT,
                 metrics TEXT,
+                created_at TEXT,
+                created_by TEXT,
+                status TEXT,
+                tags TEXT,
                 size_bytes INTEGER,
                 checksum TEXT,
-                created_at TIMESTAMP,
-                status TEXT,
-                PRIMARY KEY (model_id, version),
-                FOREIGN KEY (model_id) REFERENCES models (model_id)
+                UNIQUE(name, version)
             )
         ''')
         
         conn.commit()
         conn.close()
     
-    def register_model(self, 
-                      model: Any,
-                      name: str,
-                      description: str,
-                      model_type: str,
-                      algorithm: str,
-                      framework: str,
-                      input_features: List[str],
-                      output_schema: Dict[str, Any],
-                      training_data_hash: str,
-                      hyperparameters: Dict[str, Any],
-                      metrics: Dict[str, float],
-                      created_by: str,
-                      tags: List[str] = None,
-                      version: str = None) -> ModelMetadata:
-        """Register a new model or new version of existing model"""
+    def register_model(
+        self,
+        model,
+        name: str,
+        version: str,
+        description: str = "",
+        model_type: str = "sklearn",
+        algorithm: str = "",
+        framework: str = "scikit-learn",
+        input_features: List[str] = None,
+        output_schema: Dict[str, Any] = None,
+        training_data_hash: str = "",
+        hyperparameters: Dict[str, Any] = None,
+        metrics: Dict[str, float] = None,
+        created_by: str = "system",
+        tags: List[str] = None,
+    ) -> ModelMetadata:
+        """Register a new model in the registry"""
+        model_id = f"{name}_{version}_{int(time.time())}"
         
-        # Generate model ID
-        model_id = self._generate_model_id(name)
-        
-        # Determine version
-        if version is None:
-            version = self._get_next_version(model_id)
-        
-        # Serialize and save model
-        model_file_path = self.models_path / f"{model_id}_v{version}.pkl"
+        # Save model file
+        model_file_path = self.models_path / f"{model_id}.pkl"
         with open(model_file_path, 'wb') as f:
             pickle.dump(model, f)
         
-        # Calculate model checksum and size
+        # Calculate model file checksum
         checksum = self._calculate_checksum(model_file_path)
         size_bytes = model_file_path.stat().st_size
         
-        # Create metadata
         metadata = ModelMetadata(
             model_id=model_id,
             name=name,
@@ -167,12 +134,12 @@ class ModelRegistry:
             model_type=model_type,
             algorithm=algorithm,
             framework=framework,
-            input_features=input_features,
-            output_schema=output_schema,
+            input_features=input_features or [],
+            output_schema=output_schema or {},
             training_data_hash=training_data_hash,
-            hyperparameters=hyperparameters,
-            metrics=metrics,
-            created_at=datetime.now(),
+            hyperparameters=hyperparameters or {},
+            metrics=metrics or {},
+            created_at=datetime.utcnow(),
             created_by=created_by,
             status=ModelStatus.DEVELOPMENT,
             tags=tags or [],
@@ -180,150 +147,166 @@ class ModelRegistry:
             checksum=checksum
         )
         
-        # Save metadata
         self._save_metadata(metadata)
-        
-        # Update database
-        self._update_database(metadata)
-        
-        print(f"✅ Model registered: {name} v{version} ({model_id})")
         return metadata
     
-    def load_model(self, model_id: str, version: str = None) -> Any:
+    def get_model(self, name: str, version: str = "latest") -> Any:
         """Load a model from the registry"""
-        if version is None:
-            version = self.get_latest_version(model_id)
+        metadata = self.get_model_metadata(name, version)
         
-        model_file_path = self.models_path / f"{model_id}_v{version}.pkl"
-        
-        if not model_file_path.exists():
-            raise FileNotFoundError(f"Model not found: {model_id} v{version}")
-        
+        model_file_path = self.models_path / f"{metadata.model_id}.pkl"
         with open(model_file_path, 'rb') as f:
-            model = pickle.load(f)
-        
-        print(f"📦 Loaded model: {model_id} v{version}")
-        return model
+            return pickle.load(f)
     
-    def get_latest_version(self, model_id: str) -> str:
-        """Get the latest version of a model"""
+    def get_model_metadata(self, name: str, version: str = "latest") -> ModelMetadata:
+        """Get model metadata"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        if version == "latest":
+            cursor.execute(
+                "SELECT * FROM models WHERE name = ? ORDER BY created_at DESC LIMIT 1",
+                (name,)
+            )
+        else:
+            cursor.execute(
+                "SELECT * FROM models WHERE name = ? AND version = ?",
+                (name, version)
+            )
+        
+        row = cursor.fetchone()
+        conn.close()
+        
+        if not row:
+            raise ValueError(f"Model {name}:{version} not found")
+        
+        return self._row_to_metadata(row)
+    
+    def list_models(self, status: ModelStatus = None) -> List[ModelMetadata]:
+        """List all models in the registry"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        if status:
+            cursor.execute("SELECT * FROM models WHERE status = ?", (status.value,))
+        else:
+            cursor.execute("SELECT * FROM models")
+        
+        rows = cursor.fetchall()
+        conn.close()
+        
+        return [self._row_to_metadata(row) for row in rows]
+    
+    def update_model_status(self, name: str, version: str, status: ModelStatus) -> ModelMetadata:
+        """Update model status"""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute(
+            "UPDATE models SET status = ? WHERE name = ? AND version = ?",
+            (status.value, name, version)
+        )
+        
+        conn.commit()
+        conn.close()
+        
+        return self.get_model_metadata(name, version)
+    
+    def delete_model(self, name: str, version: str) -> bool:
+        """Delete a model from the registry"""
+        try:
+            metadata = self.get_model_metadata(name, version)
+            
+            # Delete model file
+            model_file_path = self.models_path / f"{metadata.model_id}.pkl"
+            if model_file_path.exists():
+                model_file_path.unlink()
+            
+            # Delete metadata
+            conn = sqlite3.connect(self.db_path)
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM models WHERE name = ? AND version = ?",
+                (name, version)
+            )
+            conn.commit()
+            conn.close()
+            
+            return True
+        except Exception:
+            return False
+    
+    def _save_metadata(self, metadata: ModelMetadata):
+        """Save model metadata to database"""
         conn = sqlite3.connect(self.db_path)
         cursor = conn.cursor()
         
         cursor.execute('''
-            SELECT version FROM model_versions 
-            WHERE model_id = ?
-            ORDER BY major DESC, minor DESC, patch DESC
-            LIMIT 1
-        ''', (model_id,))
+            INSERT OR REPLACE INTO models 
+            (model_id, name, version, description, model_type, algorithm, framework,
+             input_features, output_schema, training_data_hash, hyperparameters,
+             metrics, created_at, created_by, status, tags, size_bytes, checksum)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ''', (
+            metadata.model_id,
+            metadata.name,
+            metadata.version,
+            metadata.description,
+            metadata.model_type,
+            metadata.algorithm,
+            metadata.framework,
+            json.dumps(metadata.input_features),
+            json.dumps(metadata.output_schema),
+            metadata.training_data_hash,
+            json.dumps(metadata.hyperparameters),
+            json.dumps(metadata.metrics),
+            metadata.created_at.isoformat(),
+            metadata.created_by,
+            metadata.status.value,
+            json.dumps(metadata.tags),
+            metadata.size_bytes,
+            metadata.checksum
+        ))
         
-        result = cursor.fetchone()
+        conn.commit()
         conn.close()
-        
-        if result:
-            return result[0]
-        else:
-            return "1.0.0"
     
-    def _generate_model_id(self, name: str) -> str:
-        """Generate a unique model ID"""
-        # Check if model already exists
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('SELECT model_id FROM models WHERE name = ?', (name,))
-        result = cursor.fetchone()
-        conn.close()
-        
-        if result:
-            return result[0]
-        
-        # Generate new ID
-        timestamp = str(int(time.time()))
-        name_hash = hashlib.md5(name.encode()).hexdigest()[:8]
-        return f"model_{name_hash}_{timestamp}"
-    
-    def _get_next_version(self, model_id: str) -> str:
-        """Get the next version number for a model"""
-        latest = self.get_latest_version(model_id)
-        
-        if latest == "1.0.0" and not self._model_exists(model_id):
-            return "1.0.0"
-        
-        # Parse version
-        major, minor, patch = map(int, latest.split('.'))
-        
-        # Increment patch version by default
-        patch += 1
-        
-        return f"{major}.{minor}.{patch}"
-    
-    def _model_exists(self, model_id: str) -> bool:
-        """Check if model exists in database"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        cursor.execute('SELECT 1 FROM models WHERE model_id = ?', (model_id,))
-        result = cursor.fetchone()
-        conn.close()
-        
-        return result is not None
+    def _row_to_metadata(self, row) -> ModelMetadata:
+        """Convert database row to ModelMetadata"""
+        return ModelMetadata(
+            model_id=row[0],
+            name=row[1],
+            version=row[2],
+            description=row[3],
+            model_type=row[4],
+            algorithm=row[5],
+            framework=row[6],
+            input_features=json.loads(row[7]) if row[7] else [],
+            output_schema=json.loads(row[8]) if row[8] else {},
+            training_data_hash=row[9],
+            hyperparameters=json.loads(row[10]) if row[10] else {},
+            metrics=json.loads(row[11]) if row[11] else {},
+            created_at=datetime.fromisoformat(row[12]),
+            created_by=row[13],
+            status=ModelStatus(row[14]),
+            tags=json.loads(row[15]) if row[15] else [],
+            size_bytes=row[16],
+            checksum=row[17]
+        )
     
     def _calculate_checksum(self, file_path: Path) -> str:
         """Calculate SHA256 checksum of a file"""
         sha256_hash = hashlib.sha256()
         with open(file_path, "rb") as f:
-            for chunk in iter(lambda: f.read(4096), b""):
-                sha256_hash.update(chunk)
+            for byte_block in iter(lambda: f.read(4096), b""):
+                sha256_hash.update(byte_block)
         return sha256_hash.hexdigest()
-    
-    def _save_metadata(self, metadata: ModelMetadata):
-        """Save model metadata to JSON file"""
-        metadata_file = self.metadata_path / f"{metadata.model_id}_v{metadata.version}.json"
-        
-        # Convert to dict for JSON serialization
-        data = asdict(metadata)
-        data['created_at'] = metadata.created_at.isoformat()
-        data['status'] = metadata.status.value
-        
-        with open(metadata_file, 'w') as f:
-            json.dump(data, f, indent=2)
-    
-    def _update_database(self, metadata: ModelMetadata):
-        """Update SQLite database with model information"""
-        conn = sqlite3.connect(self.db_path)
-        cursor = conn.cursor()
-        
-        # Parse version
-        major, minor, patch = map(int, metadata.version.split('.'))
-        
-        # Insert or update model
-        cursor.execute('''
-            INSERT OR REPLACE INTO models (
-                model_id, name, current_version, description, model_type,
-                algorithm, framework, created_at, created_by, status, tags
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            metadata.model_id, metadata.name, metadata.version, metadata.description,
-            metadata.model_type, metadata.algorithm, metadata.framework,
-            metadata.created_at, metadata.created_by, metadata.status.value,
-            json.dumps(metadata.tags)
-        ))
-        
-        # Insert model version
-        cursor.execute('''
-            INSERT OR REPLACE INTO model_versions (
-                model_id, version, major, minor, patch, is_latest, parent_version,
-                changelog, input_features, output_schema, training_data_hash,
-                hyperparameters, metrics, size_bytes, checksum, created_at, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ''', (
-            metadata.model_id, metadata.version, major, minor, patch, True, None,
-            "", json.dumps(metadata.input_features), json.dumps(metadata.output_schema),
-            metadata.training_data_hash, json.dumps(metadata.hyperparameters),
-            json.dumps(metadata.metrics), metadata.size_bytes, metadata.checksum,
-            metadata.created_at, metadata.status.value
-        ))
-        
-        conn.commit()
-        conn.close()
+
+
+# Global instance for easy access
+model_registry = ModelRegistry()
+
+
+def get_model_registry() -> ModelRegistry:
+    """Get the global model registry instance."""
+    return model_registry
