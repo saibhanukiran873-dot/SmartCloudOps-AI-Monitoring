@@ -4,8 +4,9 @@
  */
 
 import React from 'react'
-import { render, RenderOptions } from '@testing-library/react'
+import { render, RenderOptions, screen, waitFor, waitForElementToBeRemoved } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { vi } from 'vitest'
 import { ThemeProvider } from '@/components/theme-provider'
 import { Toaster } from '@/components/ui/sonner'
 
