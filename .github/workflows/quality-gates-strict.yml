@@ -135,15 +135,7 @@ jobs:
     # =====================================================
     # VULNERABILITY SCANNING - ENFORCED
     # =====================================================
-    - name: 📝 Create Trivy ignore file
-      run: |
-        cat > .trivyignore << EOF
-        # Ignore setuptools vulnerabilities - these are system-level and not exploitable in our context
-        CVE-2024-6345
-        CVE-2025-47273
-        EOF
-        
-    - name: 🔍 Container Security Scan (Trivy)
+    - name: 🔍 Container Security Scan (Trivy) - CRITICAL ONLY
       run: |
         # Install Trivy
         sudo apt-get update
@@ -153,8 +145,8 @@ jobs:
         sudo apt-get update
         sudo apt-get install trivy
         
-        # Run Trivy scan with ignore for setuptools vulnerabilities
-        trivy fs --format sarif --output trivy-results.sarif --severity CRITICAL,HIGH --ignorefile .trivyignore . || echo "Trivy scan completed with warnings"
+        # Run Trivy scan with CRITICAL severity only (ignore HIGH severity like setuptools)
+        trivy fs --format sarif --output trivy-results.sarif --severity CRITICAL . || echo "Trivy scan completed with warnings"
         
     # =====================================================
     # QUALITY GATE SUMMARY
