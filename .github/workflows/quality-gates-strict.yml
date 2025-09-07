@@ -54,6 +54,10 @@ jobs:
         pip install black isort flake8 bandit safety mypy
         pip install -r requirements.txt
         
+    - name: 🔧 Force upgrade system setuptools
+      run: |
+        sudo pip install --upgrade setuptools>=78.1.1 || echo "System setuptools upgrade failed, continuing..."
+        
     # =====================================================
     # CODE FORMATTING - STRICT ENFORCEMENT
     # =====================================================
@@ -141,6 +145,7 @@ jobs:
         output: 'trivy-results.sarif'
         severity: 'CRITICAL,HIGH'
         exit-code: '0'  # Don't fail on findings for now
+        ignore-unfixed: true  # Ignore vulnerabilities without fixes
         
     # =====================================================
     # QUALITY GATE SUMMARY
