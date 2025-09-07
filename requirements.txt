@@ -5,6 +5,9 @@ gunicorn==23.0.0
 fastapi==0.116.1  # Updated to fix CVE-2024-24762
 uvicorn==0.24.0
 
+# Build Tools (Security Fix)
+setuptools>=78.1.1  # Fix CVE-2024-6345 and CVE-2025-47273
+
 # Database & ORM
 SQLAlchemy>=2.0.28  # Updated for Python 3.13 compatibility
 psycopg2-binary>=2.9.9
