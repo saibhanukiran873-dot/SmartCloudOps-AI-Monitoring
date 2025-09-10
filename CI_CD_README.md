@@ -156,7 +156,7 @@ fail_under = 75
 - **Trigger**: Tagged releases (v*) only
 - **Requirements**:
   - ✅ All staging requirements
-  - ✅ Manual approval
+  - ✅ Manual approval only
   - ✅ Blue/green deployment validation
 - **Environment**: Production with full monitoring
 
