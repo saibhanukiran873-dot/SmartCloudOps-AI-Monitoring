@@ -18,7 +18,7 @@ Fixes #(issue number) or Closes #(issue number)
 
 ---
 
-## 🛠️ **Changes Made**
+## 🛠️ **Changes Made are **
 
 ### 📁 **Files Modified**
 - `file1.py` - Description of changes
