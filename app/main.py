@@ -9,9 +9,9 @@ import os
 import sys
 from pathlib import Path
 
-# Add current directory to Python path
-current_dir = Path(__file__).parent
-sys.path.insert(0, str(current_dir))
+# Add parent directory to Python path so we can import app module
+parent_dir = Path(__file__).parent.parent
+sys.path.insert(0, str(parent_dir))
 
 # Configure logging
 logging.basicConfig(

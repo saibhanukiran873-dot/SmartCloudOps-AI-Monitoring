@@ -84,110 +84,146 @@ def authenticate_enterprise_user(username: str, password: str):
     return None
 
 
+def _handle_login_get():
+    """Handle GET request for login endpoint."""
+    return jsonify(
+        {
+            "status": "ready",
+            "message": "Enterprise Login Service",
+            "method": "POST",
+            "required_fields": ["username", "password"],
+            "test_users": {
+                "admin": "Enterprise administrator",
+                "operator": "System operator",
+                "viewer": "Read-only access",
+                "analyst": "Data analyst",
+            },
+            "endpoint": "/auth/login",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+
+
+def _resolve_username_from_email(email):
+    """Resolve username from email address."""
+    # Find user by email in enterprise users first
+    for user in ENTERPRISE_USERS.values():
+        if user.get("email") == email:
+            return user["username"]
+
+    # If not found in enterprise users, check registered users
+    for user in REGISTERED_USERS.values():
+        if user.get("email") == email:
+            return user["username"]
+
+    return None
+
+
+def _validate_login_request(data):
+    """Validate login request data."""
+    if not data:
+        return None, (
+            jsonify(
+                {
+                    "error": "Invalid request",
+                    "message": "JSON data required",
+                    "status": "error",
+                }
+            ),
+            400,
+        )
+
+    username = data.get("username", "").strip()
+    email = data.get("email", "").strip()
+    password = data.get("password", "")
+
+    # Support both username and email login
+    if email and not username:
+        username = _resolve_username_from_email(email)
+
+    if not username or not password:
+        return None, (
+            jsonify(
+                {
+                    "error": "Invalid credentials",
+                    "message": "Username/email and password required",
+                    "status": "error",
+                }
+            ),
+            400,
+        )
+
+    return {"username": username, "password": password}, None
+
+
+def _authenticate_and_generate_tokens(username, password):
+    """Authenticate user and generate tokens."""
+    user = authenticate_enterprise_user(username, password)
+    if not user:
+        logger.warning(f"Failed login attempt for username: {username}")
+        raise ValueError("Invalid username or password")
+
+    tokens = auth_manager.generate_tokens(
+        user_id=user["id"],
+        username=user["username"],
+        role=user["role"],
+    )
+
+    logger.info(f"Successful login for user: {username}")
+    return user, tokens
+
+
+def _create_login_response(user, tokens):
+    """Create successful login response."""
+    return (
+        jsonify(
+            {
+                "status": "success",
+                "message": "Login successful",
+                "user": {
+                    "id": user["id"],
+                    "username": user["username"],
+                    "email": user["email"],
+                    "role": user["role"],
+                    "is_active": user["is_active"],
+                },
+                "token": tokens.get("access_token", ""),
+                "refresh_token": tokens.get("refresh_token", ""),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        ),
+        200,
+    )
+
+
 @auth_bp.route("/login", methods=["GET", "POST"])
 def login():
     """Enterprise login endpoint with JWT tokens"""
     try:
-        # For GET requests, return login form info
         if request.method == "GET":
-            return jsonify(
-                {
-                    "status": "ready",
-                    "message": "Enterprise Login Service",
-                    "method": "POST",
-                    "required_fields": ["username", "password"],
-                    "test_users": {
-                        "admin": "Enterprise administrator",
-                        "operator": "System operator",
-                        "viewer": "Read-only access",
-                        "analyst": "Data analyst",
-                    },
-                    "endpoint": "/auth/login",
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
+            return _handle_login_get()
+
+        credentials, error_response = _validate_login_request(request.get_json())
+        if error_response:
+            return error_response
+
+        try:
+            user, tokens = _authenticate_and_generate_tokens(
+                credentials["username"], credentials["password"]
             )
-
-        data = request.get_json()
-        if not data:
-            return (
-                jsonify(
-                    {
-                        "error": "Invalid request",
-                        "message": "JSON data required",
-                        "status": "error",
-                    }
-                ),
-                400,
-            )
-
-        username = data.get("username", "").strip()
-        email = data.get("email", "").strip()
-        password = data.get("password", "")
-
-        # Support both username and email login
-        if email and not username:
-            # Find user by email
-            for user in ENTERPRISE_USERS.values():
-                if user.get("email") == email:
-                    username = user["username"]
-                    break
-
-        if not username or not password:
-            return (
-                jsonify(
-                    {
-                        "error": "Invalid credentials",
-                        "message": "Username/email and password required",
-                        "status": "error",
-                    }
-                ),
-                400,
-            )
-
-        # Authenticate user
-        user = authenticate_enterprise_user(username, password)
-        if not user:
-            logger.warning(f"Failed login attempt for username: {username}")
+        except ValueError as e:
             return (
                 jsonify(
                     {
                         "error": "Authentication failed",
-                        "message": "Invalid username or password",
+                        "message": str(e),
                         "status": "error",
                     }
                 ),
                 401,
             )
 
-        # Generate tokens
-        tokens = auth_manager.generate_tokens(
-            user_id=user["id"],
-            username=user["username"],
-            role=user["role"],
-        )
-
-        # Log successful login
-        logger.info(f"Successful login for user: {username}")
-
-        return (
-            jsonify(
-                {
-                    "status": "success",
-                    "message": "Login successful",
-                    "user": {
-                        "id": user["id"],
-                        "username": user["username"],
-                        "email": user["email"],
-                        "role": user["role"],
-                        "is_active": user["is_active"],
-                    },
-                    "token": tokens.get("access_token", ""),
-                    "refresh_token": tokens.get("refresh_token", ""),
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
-            ),
-            200,
-        )
+        return _create_login_response(user, tokens)
 
     except Exception as e:
         logger.error(f"Login error: {e}")

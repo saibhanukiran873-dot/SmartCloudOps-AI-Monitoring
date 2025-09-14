@@ -2,11 +2,12 @@
 Integration tests for ML model deployment
 """
 
+import json
+import time
+from typing import Any, Dict
+
 import pytest
 import requests
-import time
-import json
-from typing import Dict, Any
 
 
 class TestMLModelDeployment:

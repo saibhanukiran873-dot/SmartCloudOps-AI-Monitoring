@@ -2,11 +2,12 @@
 Load testing for ML model performance
 """
 
-import requests
-import time
-import statistics
 import json
-from typing import List, Dict, Any
+import statistics
+import time
+from typing import Any, Dict, List
+
+import requests
 
 
 def test_model_performance(

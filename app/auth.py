@@ -21,9 +21,27 @@ class AuthManager:
     "Authentication and authorization manager."
 
     def __init__(self, secret_key=None, algorithm="HS256"):
-        self.secret_key = secret_key or os.getenv("JWT_SECRET_KEY")
-        if not self.secret_key:
-            raise ValueError("JWT_SECRET_KEY environment variable is required")
+        # Try multiple sources for the secret key
+        if secret_key:
+            self.secret_key = secret_key
+        else:
+            # Try environment variable first
+            self.secret_key = os.getenv("JWT_SECRET_KEY")
+            # If not found, try getting from config system
+            if not self.secret_key:
+                try:
+                    from .config import get_config
+
+                    config = get_config()
+                    self.secret_key = config.JWT_SECRET_KEY
+                except Exception:
+                    pass
+            # If still not found, raise error
+            if not self.secret_key:
+                raise ValueError(
+                    "JWT_SECRET_KEY not available from environment or config"
+                )
+
         self.algorithm = algorithm
         self.token_expiry = int(os.getenv("JWT_EXPIRY_HOURS", 24))  # 24 hours default
 
@@ -95,9 +113,32 @@ class AuthManager:
         return None
 
     def get_user_by_id(self, user_id: int):
-        "Get user by ID."
+        "Get user by ID from database or enterprise users."
+        # First try database users
         with get_db_session() as session:
-            return session.query(User).filter_by(id=user_id, is_active=True).first()
+            user = session.query(User).filter_by(id=user_id, is_active=True).first()
+            if user:
+                return user
+
+        # If not found in database, check enterprise users
+        # Enterprise users have simple hash-based IDs, so we need to check all of them
+        from app.auth_routes import ENTERPRISE_USERS
+
+        for username, user_data in ENTERPRISE_USERS.items():
+            # Check if this user_id matches the hash of this username
+            if user_id == hash(username) % 10000:
+                # Create a mock user object for enterprise users
+                class EnterpriseUser:
+                    def __init__(self, data):
+                        self.id = user_id
+                        self.username = data["username"]
+                        self.email = data["email"]
+                        self.role = data["role"]
+                        self.is_active = True
+
+                return EnterpriseUser(user_data)
+
+        return None
 
     def log_audit_event(
         self,
@@ -125,15 +166,29 @@ class AuthManager:
             print(f"Audit logging failed: {e}")
 
 
-# Global auth manager instance
-auth_manager = AuthManager()
+# Global auth manager instance - initialized in __init__.py
+auth_manager = None
+
+
+def get_auth_manager():
+    """Get the global auth manager instance."""
+    if auth_manager is None:
+        raise RuntimeError("AuthManager not initialized. Call create_app() first.")
+    return auth_manager
 
 
 def _is_testing_mode():
-    """Check if we're in testing mode."""
-    return (
-        os.getenv("TESTING") == "true" or current_app.config.get("TESTING", False)
-    ) and request.headers.get("Authorization")
+    """Check if we're in controlled testing mode with proper authentication."""
+    # Only allow testing bypass with a specific test header and proper environment
+    is_testing_env = os.getenv("TESTING") == "true" or current_app.config.get(
+        "TESTING", False
+    )
+    has_test_header = (
+        request.headers.get("X-Test-Auth") == "smartcloudops-test-token-secure"
+    )
+
+    # Require both testing environment AND specific test header
+    return is_testing_env and has_test_header
 
 
 def _create_mock_user():
@@ -164,12 +219,12 @@ def _validate_auth_header(auth_header):
 def _authenticate_user(token):
     """Authenticate user with the provided token."""
     try:
-        payload = auth_manager.verify_token(token, "access")
+        payload = get_auth_manager().verify_token(token, "access")
 
         if not payload:
             return None, jsonify({"error": "Invalid or expired token"}), 401
 
-        user = auth_manager.get_user_by_id(payload["user_id"])
+        user = get_auth_manager().get_user_by_id(payload["user_id"])
 
         if not user:
             return None, jsonify({"error": "User not found"}), 401
@@ -262,12 +317,12 @@ def authenticate_user(username: str, password: str):
     Some modules import authenticate_user directly from app.auth. Keep a thin
     wrapper that delegates to the AuthManager instance.
     """
-    return auth_manager.authenticate_user(username, password)
+    return get_auth_manager().authenticate_user(username, password)
 
 
 def get_user_by_id(user_id: int):
-    """Module-level wrapper to retrieve a user by id via the auth_manager."""
-    return auth_manager.get_user_by_id(user_id)
+    """Module-level wrapper to retrieve a user by id via the get_auth_manager()."""
+    return get_auth_manager().get_user_by_id(user_id)
 
 
 def require_auth_decorator(f):
@@ -288,12 +343,12 @@ def _handle_login_request():
     if not username or not password:
         return jsonify({"error": "Username and password required"}), 400
 
-    user = auth_manager.authenticate_user(username, password)
+    user = get_auth_manager().authenticate_user(username, password)
     if not user:
         return jsonify({"error": "Invalid credentials"}), 401
 
-    tokens = auth_manager.generate_tokens(user.id, user.username, user.role)
-    auth_manager.log_audit_event(
+    tokens = get_auth_manager().generate_tokens(user.id, user.username, user.role)
+    get_auth_manager().log_audit_event(
         user_id=user.id, action="login", details={"username": username}
     )
 
@@ -322,13 +377,13 @@ def _handle_refresh_token():
     if not refresh_token:
         return jsonify({"error": "Refresh token required"}), 400
 
-    payload = auth_manager.verify_token(refresh_token, "refresh")
-    user = auth_manager.get_user_by_id(payload["user_id"])
+    payload = get_auth_manager().verify_token(refresh_token, "refresh")
+    user = get_auth_manager().get_user_by_id(payload["user_id"])
 
     if not user:
         return jsonify({"error": "User not found"}), 401
 
-    tokens = auth_manager.generate_tokens(user.id, user.username, user.role)
+    tokens = get_auth_manager().generate_tokens(user.id, user.username, user.role)
     return (
         jsonify({"message": "Token refreshed successfully", "tokens": tokens}),
         200,
@@ -338,7 +393,7 @@ def _handle_refresh_token():
 def _handle_logout():
     """Handle user logout request."""
     user = get_current_user()
-    auth_manager.log_audit_event(
+    get_auth_manager().log_audit_event(
         user_id=user.id, action="logout", details={"username": user.username}
     )
     return jsonify({"message": "Logout successful"}), 200
@@ -364,94 +419,8 @@ def _handle_get_user_info():
     )
 
 
-# Authentication endpoints
-def _register_login_endpoint(app):
-    """Register login endpoint."""
-
-    @app.route("/auth/login", methods=["POST"])
-    def login():
-        "User login endpoint."
-        try:
-            return _handle_login_request()
-        except Exception as e:
-            return jsonify({"error": f"Login failed: {str(e)}"}), 500
-
-
-def _register_refresh_endpoint(app):
-    """Register refresh token endpoint."""
-
-    @app.route("/auth/refresh", methods=["POST"])
-    def refresh_token():
-        "Refresh access token endpoint."
-        try:
-            return _handle_refresh_token()
-        except jwt.ExpiredSignatureError:
-            return jsonify({"error": "Refresh token has expired"}), 401
-        except jwt.InvalidTokenError as e:
-            return jsonify({"error": str(e)}), 401
-        except Exception as e:
-            return jsonify({"error": f"Token refresh failed: {str(e)}"}), 500
-
-
-def _register_logout_endpoint(app):
-    """Register logout endpoint."""
-
-    @app.route("/auth/logout", methods=["POST"])
-    @require_auth
-    def logout():
-        "User logout endpoint."
-        try:
-            return _handle_logout()
-        except Exception as e:
-            return jsonify({"error": f"Logout failed: {str(e)}"}), 500
-
-
-def _register_user_info_endpoint(app):
-    """Register user info endpoint."""
-
-    @app.route("/auth/me", methods=["GET"])
-    @require_auth
-    def get_current_user_info():
-        "Get current user information."
-        try:
-            return _handle_get_user_info()
-        except Exception as e:
-            return jsonify({"error": f"Failed to get user info: {str(e)}"}), 500
-
-
-def _register_registration_endpoint(app):
-    """Register user registration endpoint."""
-
-    @app.route("/auth/register", methods=["POST"])
-    def register():
-        "User registration endpoint (admin only in production)."
-        try:
-            return _handle_user_registration()
-        except Exception as e:
-            return jsonify({"error": f"Registration failed: {str(e)}"}), 500
-
-
-def _register_change_password_endpoint(app):
-    """Register change password endpoint."""
-
-    @app.route("/auth/change-password", methods=["POST"])
-    @require_auth
-    def change_password():
-        "Change user password endpoint."
-        try:
-            return _handle_change_password()
-        except Exception as e:
-            return jsonify({"error": f"Password change failed: {str(e)}"}), 500
-
-
-def register_auth_endpoints(app):
-    "Register authentication endpoints with Flask app."
-    _register_login_endpoint(app)
-    _register_refresh_endpoint(app)
-    _register_logout_endpoint(app)
-    _register_user_info_endpoint(app)
-    _register_registration_endpoint(app)
-    _register_change_password_endpoint(app)
+# Note: Authentication endpoints are now registered via blueprint in auth_routes.py
+# These direct route registrations have been removed to prevent conflicts
 
 
 def _handle_change_password():
@@ -474,7 +443,7 @@ def _handle_change_password():
         session.merge(user)
 
         # Log audit event
-        auth_manager.log_audit_event(
+        get_auth_manager().log_audit_event(
             user_id=user.id,
             action="password_changed",
             details={"username": user.username},
@@ -487,8 +456,8 @@ def _handle_change_password():
 def get_user_from_token(token: str):
     "Get user from JWT token."
     try:
-        payload = auth_manager.verify_token(token, "access")
-        return auth_manager.get_user_by_id(payload["user_id"])
+        payload = get_auth_manager().verify_token(token, "access")
+        return get_auth_manager().get_user_by_id(payload["user_id"])
     except Exception:
         return None
 
@@ -537,7 +506,7 @@ def _handle_user_registration():
 
         session.add(new_user)
 
-        auth_manager.log_audit_event(
+        get_auth_manager().log_audit_event(
             user_id=new_user.id,
             action="user_registered",
             details={"username": username, "email": email, "role": role},

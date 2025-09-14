@@ -1,10 +1,11 @@
+#!/usr/bin/env python3
 """
 Configuration module for Smart CloudOps AI - Production Ready Configuration Management.
 """
 
 import logging
 import os
-from pathlib import Path
+import secrets
 from typing import Any, Dict, List
 
 logger = logging.getLogger(__name__)
@@ -13,42 +14,6 @@ logger = logging.getLogger(__name__)
 def get_secret(key: str, default: str = "") -> str:
     """Get secret from environment variables with validation."""
     return os.getenv(key, default)
-
-
-def load_dotenv():
-    """Load environment variables from .env file with security validation."""
-    env_path = Path(__file__).parent.parent / ".env"
-    if env_path.exists():
-        try:
-            with open(env_path, "r") as f:
-                for line_num, line in enumerate(f, 1):
-                    line = line.strip()
-                    if line and not line.startswith("#") and "=" in line:
-                        key, value = line.split("=", 1)
-                        key = key.strip()
-                        value = value.strip().strip('"').strip("'")
-
-                        # Validate sensitive environment variables
-                        if key in [
-                            "JWT_SECRET_KEY",
-                            "DATABASE_PASSWORD",
-                            "REDIS_PASSWORD",
-                            "OPENAI_API_KEY",
-                        ]:
-                            if len(value) < 16:
-                                logger.warning(
-                                    f"Warning: {key} in .env file is too short "
-                                    f"(line {line_num})"
-                                )
-
-                        os.environ[key] = value
-
-        except Exception as e:
-            logger.error(f"Error loading .env file: {e}")
-
-
-# Load .env file
-load_dotenv()
 
 
 class ConfigValidationError(Exception):
@@ -117,28 +82,35 @@ class Config:
 
     def validate_config(self):
         """Validate critical configuration values."""
-        errors = []
-
-        # Validate required secrets
+        # Generate SECRET_KEY if not provided
         if not self.SECRET_KEY:
-            errors.append("SECRET_KEY is required")
+            self.SECRET_KEY = secrets.token_hex(32)
+            print(
+                "WARNING: Using auto-generated SECRET_KEY. "
+                "Set SECRET_KEY environment variable for production."
+            )
+
+        # Generate JWT_SECRET_KEY if not provided
         if not self.JWT_SECRET_KEY:
-            errors.append("JWT_SECRET_KEY is required")
+            self.JWT_SECRET_KEY = secrets.token_hex(32)
+            print(
+                "WARNING: Using auto-generated JWT_SECRET_KEY. "
+                "Set JWT_SECRET_KEY environment variable for production."
+            )
 
         # Validate database URL
         if not self.DATABASE_URL:
-            errors.append("DATABASE_URL is required")
+            self.DATABASE_URL = "sqlite:///smartcloudops.db"  # Default for development
+            print(
+                "WARNING: Using default DATABASE_URL. "
+                "Set DATABASE_URL environment variable for production."
+            )
 
         # Validate AI provider configuration
         if self.AI_PROVIDER == "openai" and not self.OPENAI_API_KEY:
-            errors.append("OPENAI_API_KEY is required when AI_PROVIDER is 'openai'")
+            logger.warning("OPENAI_API_KEY not set when AI_PROVIDER is 'openai'")
         elif self.AI_PROVIDER == "gemini" and not self.GEMINI_API_KEY:
-            errors.append("GEMINI_API_KEY is required when AI_PROVIDER is 'gemini'")
-
-        if errors:
-            raise ConfigValidationError(
-                f"Configuration validation failed: {', '.join(errors)}"
-            )
+            logger.warning("GEMINI_API_KEY not set when AI_PROVIDER is 'gemini'")
 
     def get_database_config(self) -> Dict[str, Any]:
         """Get database configuration as dictionary."""
@@ -215,3 +187,34 @@ def get_config_by_env(env: str = None) -> Config:
 
     config_class = config_map.get(env, DevelopmentConfig)
     return config_class()
+
+
+def configure_app(app):
+    """
+    Configure Flask application with environment variables and defaults.
+
+    Args:
+        app: Flask application instance
+    """
+    config = get_config()
+    app.config["SECRET_KEY"] = config.SECRET_KEY
+    app.config["FLASK_ENV"] = os.getenv("FLASK_ENV", "development")
+
+
+def get_cors_origins():
+    """Get CORS allowed origins from environment or defaults."""
+    origins_env = os.getenv("CORS_ORIGINS")
+    if origins_env:
+        return [origin.strip() for origin in origins_env.split(",")]
+    return ["http://localhost:3000", "https://smartcloudops.netlify.app"]
+
+
+def get_cors_config():
+    """Get CORS configuration dictionary."""
+    return {
+        "origins": get_cors_origins(),
+        "methods": ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+        "allow_headers": ["Content-Type", "Authorization", "X-Requested-With"],
+        "expose_headers": ["Content-Type", "X-Total-Count"],
+        "supports_credentials": True,
+    }

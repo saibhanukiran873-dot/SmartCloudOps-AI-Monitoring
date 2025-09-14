@@ -116,7 +116,13 @@ def auth_headers():
 
     token = jwt.encode(payload, os.environ.get("JWT_SECRET_KEY"), algorithm="HS256")
 
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    # Add test header for testing mode authentication bypass
+    if os.environ.get("TESTING") == "true":
+        headers["X-Test-Auth"] = "smartcloudops-test-token-secure"
+
+    return headers
 
 
 @pytest.fixture(scope="function")

@@ -2,46 +2,41 @@
 Locust performance test file for SmartCloudOps AI
 """
 
-from locust import HttpUser, task, between
-import random
 import json
+import random
+
+from locust import HttpUser, between, task
 
 
 class SmartCloudOpsUser(HttpUser):
     wait_time = between(1, 3)
 
     def on_start(self):
-        """Setup user session"""
-        # Test user registration/login
-        self.register_or_login()
+        """Setup user session with existing enterprise user"""
+        # Use existing enterprise users for reliable testing
+        enterprise_users = [
+            {"username": "admin", "email": "admin@enterprise.com", "password": "admin123"},
+            {"username": "operator", "email": "operator@enterprise.com", "password": "operator123"},
+            {"username": "viewer", "email": "viewer@enterprise.com", "password": "viewer123"},
+            {"username": "analyst", "email": "analyst@enterprise.com", "password": "analyst123"},
+        ]
 
-    def register_or_login(self):
-        """Register or login a test user"""
-        user_data = {
-            "email": f"test{random.randint(1000, 9999)}@example.com",
-            "password": "testpassword123",
-            "name": f"Test User {random.randint(1, 1000)}",
+        # Select a random enterprise user
+        user = random.choice(enterprise_users)
+
+        # Login with enterprise user
+        login_data = {
+            "email": user["email"],
+            "password": user["password"],
         }
-
-        # Try to register
         response = self.client.post(
-            "/auth/register", json=user_data, catch_response=True
+            "/auth/login", json=login_data, catch_response=True
         )
-        if response.status_code == 201:
-            self.token = response.json().get("access_token")
+        if response.status_code == 200:
+            self.token = response.json().get("token")
         else:
-            # Try to login
-            login_data = {
-                "email": user_data["email"],
-                "password": user_data["password"],
-            }
-            response = self.client.post(
-                "/auth/login", json=login_data, catch_response=True
-            )
-            if response.status_code == 200:
-                self.token = response.json().get("access_token")
-            else:
-                self.token = None
+            self.token = None
+            response.failure(f"Login failed: {response.text}")
 
     @property
     def headers(self):

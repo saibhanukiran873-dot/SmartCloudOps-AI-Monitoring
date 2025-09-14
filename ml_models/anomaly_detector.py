@@ -127,7 +127,7 @@ class AnomalyDetector:
             # Ensure metrics_data is a list
             if not isinstance(metrics_data, list):
                 metrics_data = [metrics_data]
-            
+
             # Create DataFrame with error handling
             try:
                 df = pd.DataFrame(metrics_data)
@@ -164,7 +164,9 @@ class AnomalyDetector:
                             try:
                                 df[col] = df[base_col].diff().fillna(df[base_col])
                             except Exception as e:
-                                logger.warning(f"Failed to calculate rate for {col}: {e}")
+                                logger.warning(
+                                    f"Failed to calculate rate for {col}: {e}"
+                                )
                                 df[col] = 50  # Default network rate
                         else:
                             df[col] = 50  # Default network rate
@@ -196,13 +198,15 @@ class AnomalyDetector:
                         logger.warning(f"Failed to clip {col}: {e}")
 
             # Return only the feature columns that exist
-            existing_columns = [col for col in self.feature_columns if col in df.columns]
+            existing_columns = [
+                col for col in self.feature_columns if col in df.columns
+            ]
             if not existing_columns:
                 # Fallback: return all feature columns with default values
                 logger.warning("No existing columns found, returning default DataFrame")
                 default_data = {col: 0 for col in self.feature_columns}
                 return pd.DataFrame([default_data])
-            
+
             return df[existing_columns]
 
         except Exception as e:
