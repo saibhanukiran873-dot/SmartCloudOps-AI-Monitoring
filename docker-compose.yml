@@ -1,0 +1,14 @@
+version: '3.8'
+
+services:
+  app:
+    build: .
+    ports:
+      - "5000:5000"
+    environment:
+      - ENVIRONMENT=production
+      - SLACK_WEBHOOK_URL=YOUR_SLACK_WEBHOOK_HERE   # removed real secret
+    volumes:
+      - .:/app
+    restart: unless-stopped
+
